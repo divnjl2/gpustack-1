@@ -1,11 +1,13 @@
 import logging
 import os
+import re
 import shlex
+import sys
 from typing import Dict, List, Optional
 
 from gpustack.schemas.models import ModelInstanceDeploymentMetadata
 from gpustack.utils.envs import sanitize_env
-from gpustack.worker.backends.base import InferenceServer
+from gpustack.worker.backends.base import InferenceServer, _to_win_short_path
 
 from gpustack_runtime.deployer import (
     Container,
@@ -18,6 +20,27 @@ from gpustack_runtime.deployer import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _win_to_container_path(path: str) -> str:
+    """Convert a Windows host path to a Linux container mount target.
+
+    Inside a Linux container launched by Docker Desktop on Windows, drive
+    mounts appear as ``/c/...``, ``/d/...``, etc.  This function also
+    converts non-ASCII segments via 8.3 short paths before translating.
+
+    On non-Windows platforms this is a no-op.
+    """
+    if sys.platform != "win32" or not path:
+        return path
+    short = _to_win_short_path(path)
+    normalized = short.replace("\\", "/")
+    m = re.match(r"^([A-Za-z]):/(.*)$", normalized)
+    if m:
+        drive = m.group(1).lower()
+        rest = m.group(2)
+        return "/{}/{}".format(drive, rest)
+    return normalized
 
 
 class CustomServer(InferenceServer):
@@ -141,9 +164,13 @@ class CustomServer(InferenceServer):
     def _build_command_args(self) -> List[str]:
         command_args = []
 
+        # On Windows, the model path must be converted to a Linux-compatible
+        # path for use inside Linux containers (Docker Desktop WSL2 backend).
+        model_path = _win_to_container_path(self._model_path) if self._model_path else self._model_path
+
         command_args_inline = self.inference_backend.replace_command_param(
             version=self._model.backend_version,
-            model_path=self._model_path,
+            model_path=model_path,
             port=self._get_serving_port(),
             worker_ip=self._worker.ip,
             model_name=self._model.name,

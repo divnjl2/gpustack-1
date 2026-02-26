@@ -1,3 +1,4 @@
+import ctypes
 import logging
 import os
 import sys
@@ -50,6 +51,36 @@ from gpustack.utils.runtime import transform_workload_plan
 
 logger = logging.getLogger(__name__)
 lock = threading.Lock()
+
+
+def _to_win_short_path(path: str) -> str:
+    """Convert a Windows path with non-ASCII characters to 8.3 short form.
+
+    Docker for Windows refuses to bind-mount paths that contain non-ASCII
+    characters (e.g. Cyrillic usernames).  The 8.3 short-path form is always
+    ASCII and is accepted by the Docker daemon.
+
+    On non-Windows platforms this is a no-op.
+    """
+    if sys.platform != "win32" or not path:
+        return path
+    try:
+        path.encode("ascii")
+        return path  # already pure ASCII
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        pass
+    try:
+        from ctypes import wintypes as _wt
+
+        _fn = ctypes.windll.kernel32.GetShortPathNameW
+        _fn.restype = _wt.DWORD
+        _fn.argtypes = [_wt.LPCWSTR, _wt.LPWSTR, _wt.DWORD]
+        buf = ctypes.create_unicode_buffer(1024)
+        if _fn(path, buf, 1024) > 0:
+            return buf.value
+    except Exception:
+        pass
+    return path
 
 
 class ModelInstanceStateError(Exception):
@@ -406,7 +437,7 @@ class InferenceServer(ABC):
             self._model_path
             and not runtime_envs.GPUSTACK_RUNTIME_DEPLOY_MIRRORED_DEPLOYMENT
         ):
-            model_dir = os.path.dirname(self._model_path)
+            model_dir = _to_win_short_path(os.path.dirname(self._model_path))
             mounts.append(
                 ContainerMount(
                     path=model_dir,
